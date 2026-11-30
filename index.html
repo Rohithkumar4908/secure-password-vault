@@ -78,7 +78,7 @@
     <div class="lock">🔐</div>
     <h2 id="authTitle">Create your master password</h2>
     <p class="hint" id="authSub"></p>
-    <p class="hint"><b>Every user, new or old, needs all four:</b> phone number, master password, face and voice. After the password step the page asks you to enrol (first time) or match your face and voice (every time).</p>
+    <p class="hint"><b>Sign in with your phone number and master password.</b> After you sign in, you can turn on face unlock in the Face tab. Then next time you can use the "Unlock with face" button. The master password always works as the fallback.</p>
     <div id="userType" style="display:flex;gap:18px;justify-content:center;margin:10px 0">
       <label style="cursor:pointer"><input type="radio" name="utype" value="new" checked onchange="drawMode()"> New user</label>
       <label style="cursor:pointer"><input type="radio" name="utype" value="old" onchange="drawMode()"> Old user</label>
@@ -95,15 +95,18 @@
       </div>
     </div>
     <button class="btn" style="width:100%;margin-top:6px" id="authBtn" onclick="authGo()">Create vault</button>
+    <button class="btn ghost" style="width:100%;margin-top:6px" onclick="faceLogin('face')">🙂 Unlock with face</button>
+    <button class="btn ghost" style="width:100%;margin-top:6px" onclick="faceLogin('finger')">☝ Unlock with fingerprint (DEMO)</button>
     <p class="hint" id="lockMsg"></p>
     <p class="hint" style="margin-top:14px">All encryption happens in your browser (WebCrypto AES-GCM + PBKDF2).<br>No server, no account, nothing leaves this device.</p>
   </div>
 
   <div id="gateView" class="card center hidden">
     <div class="lock">🙂</div>
-    <h2>Face and voice step</h2>
+    <h2 id="gateTitle">Face unlock</h2>
     <p class="hint" id="gateMsg"></p>
     <video id="camVideo3" class="hidden" muted playsinline style="width:280px;border-radius:8px;margin:8px 0"></video>
+    <canvas id="fpCanvas" width="96" height="96" class="hidden"></canvas>
     <button class="btn" style="width:100%;margin-top:6px" id="gateBtn" onclick="gateGo()">Start</button>
     <button class="btn ghost" style="width:100%;margin-top:6px" onclick="gateCancel()">Cancel</button>
   </div>
@@ -124,7 +127,7 @@
       <button class="active" data-tab="pw" onclick="showTab('pw')">Passwords</button>
       <button data-tab="files" onclick="showTab('files')">Files</button>
       <button data-tab="tools" onclick="showTab('tools')">Security tools</button>
-      <button data-tab="bio" onclick="showTab('bio')">Face &amp; Voice</button>
+      <button data-tab="bio" onclick="showTab('bio')">Face unlock</button>
       <button data-tab="backup" onclick="showTab('backup')">Backup</button>
     </div>
 
@@ -214,17 +217,18 @@
 
     <div id="tab-bio" class="hidden">
       <div class="card">
-        <h3 style="margin-bottom:6px">Face and voice unlock</h3>
+        <h3 style="margin-bottom:6px">Face unlock</h3>
         <p class="hint" id="bioStatus"></p>
-        <p class="hint">Face and voice are required for every sign-in, together with your phone number and master password. You can re-enrol here (it replaces the old pattern). Face is stored as 128 numbers and voice as a sound pattern, both only in this browser. No photo or recording is saved.</p>
+        <p class="hint">Face unlock is optional. Enrol your face here, then on the sign-in page enter your phone number and press "Unlock with face" instead of typing the password. The master password always still works. Your face is stored as 128 numbers only in this browser, no photo is saved. Uses the normal webcam.</p>
         <video id="camVideo" class="hidden" muted playsinline style="width:320px;border-radius:8px;margin:8px 0"></video>
         <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:8px">
           <button class="btn" onclick="enrollFace()">Enrol face</button>
-          <button class="btn" onclick="enrollVoice()">Enrol voice passphrase</button>
+          <button class="btn" onclick="enrollFinger()">Enrol fingerprint (DEMO)</button>
+          <button class="btn ghost" onclick="removeBio()">Remove face and fingerprint</button>
         </div>
         <p class="hint" id="faceMsg" style="margin-top:8px"></p>
         <p class="hint" id="voiceMsg"></p>
-        <p class="hint"><b>Limits:</b> this is a convenience gate, not strong security. A photo or a recording could fool it, because there is no liveness check. Voice is a passphrase pattern match, not true speaker identification.</p>
+        <p class="hint"><b>Fingerprint is a DEMO only.</b> A normal webcam cannot read real fingerprint ridges. The demo takes a close-up picture of your fingertip and compares its image pattern. It is not real biometric security and can be fooled easily. Real fingerprint unlock needs a fingerprint reader. Your master password is the real security.</p><p class="hint"><b>Limits:</b> this is a convenience unlock, not strong security. A photo of you could fool it, because there is no liveness check. Use a strong master password.</p>
       </div>
       <div class="card">
         <h3 style="margin-bottom:6px">Two-step verification (parent device)</h3>
@@ -2633,7 +2637,7 @@ function userType(){return document.querySelector('input[name=utype]:checked').v
 function drawMode(){
   const old=userType()==="old";
   $("authTitle").textContent=old?"Sign in (old user)":"Create account (new user)";
-  $("authSub").textContent=old?"Enter your phone number and master password. Then match your face and voice. If you have not enrolled face and voice yet, you must enrol them now.":"Enter your phone number and a new master password. Then enrol your face and voice.";
+  $("authSub").textContent=old?"Enter your phone number and master password, or use face / fingerprint (demo) unlock if you enabled it.":"Enter your phone number and a new master password. You can turn on face unlock afterwards.";
   $("confirmRow").classList.toggle("hidden",old);
   $("mp1").placeholder=old?"Your existing master password":"At least 8 characters";
   $("authBtn").textContent=old?"Continue":"Create account";
@@ -2766,33 +2770,86 @@ async function gateVoice(b){
     return ok;
   }catch(e){gMsg("Microphone problem: "+(e.message||e));return false}
 }
-// Every account, new or old, must have face + voice enrolled, and must match both on every sign-in.
+// Master password is the main sign-in. Face unlock is optional (see faceLogin).
 async function enterVault(){
-  gateShow(true);_gateRes=null;
-  let ok=false;
-  try{
-    const b=getBio();
-    if(!(b&&b.face&&b.voice)){
-      FMSG="gateMsg";VMSG="gateMsg";FVID="camVideo3";
-      gMsg("Enrolment step 1 of 2: face. Required for every account.");
-      while(!(getBio()&&getBio().face)){ if(!await gateWait("Enrol face")) throw 0; await enrollFace(); }
-      gMsg("Enrolment step 2 of 2: voice. Pick a short passphrase and say it the same way each time.");
-      while(!(getBio()&&getBio().voice)){ if(!await gateWait("Enrol voice passphrase")) throw 0; await enrollVoice(); }
-      ok=true;
-    }else{
-      gMsg("Step 1 of 2: face check.");
-      for(;;){ if(!await gateWait("Start face check")) throw 0; if(await gateFace(b)) break; if(lockedNow()) throw 0; }
-      gMsg("Step 2 of 2: voice check.");
-      for(;;){ if(!await gateWait("Start voice check")) throw 0; if(await gateVoice(b)) break; if(lockedNow()) throw 0; }
-      ok=true;
-    }
-  }catch(e){ok=false}
-  FMSG="faceMsg";VMSG="voiceMsg";FVID="camVideo";
-  gateShow(false);
-  if(!ok){lockVault();return}
   window._fails=0;
   if(data&&data.totp&&!_totpOK){totpGate();return}
   enterVault0();
+}
+// ---- fingerprint DEMO: webcam close-up of a fingertip, LBP texture pattern, not real biometrics ----
+function fpDescriptor(v){
+  const c=$("fpCanvas"),g=c.getContext("2d",{willReadFrequently:true});
+  const w=v.videoWidth,h=v.videoHeight,side=Math.min(w,h)*0.6;
+  g.drawImage(v,(w-side)/2,(h-side)/2,side,side,0,0,96,96);
+  const px=g.getImageData(0,0,96,96).data,gr=new Float32Array(96*96);
+  for(let i=0;i<96*96;i++)gr[i]=0.299*px[i*4]+0.587*px[i*4+1]+0.114*px[i*4+2];
+  const hist=new Float32Array(9*256);
+  for(let y=1;y<95;y++)for(let x=1;x<95;x++){
+    const cv=gr[y*96+x];
+    const n=[gr[(y-1)*96+x-1],gr[(y-1)*96+x],gr[(y-1)*96+x+1],gr[y*96+x+1],gr[(y+1)*96+x+1],gr[(y+1)*96+x],gr[(y+1)*96+x-1],gr[y*96+x-1]];
+    let code=0;for(let k=0;k<8;k++)if(n[k]>=cv+2)code|=1<<k;
+    const cell=Math.min(2,Math.floor((y-1)/31))*3+Math.min(2,Math.floor((x-1)/31));
+    hist[cell*256+code]++;
+  }
+  for(let c9=0;c9<9;c9++){let t=0;for(let k=0;k<256;k++)t+=hist[c9*256+k];if(t)for(let k=0;k<256;k++)hist[c9*256+k]/=t}
+  return Array.from(hist,v=>+v.toFixed(4));
+}
+function chi(a,b){let s=0;for(let i=0;i<a.length;i++){const d=a[i]-b[i],t=a[i]+b[i];if(t>0)s+=d*d/t}return s/9}
+async function enrollFinger(){
+  if(!_secret) return showAlert("Unlock with your password in this session first.");
+  try{
+    const v=$(FVID);v.classList.remove("hidden");await openCam(v);
+    const T=[];
+    for(let i=1;i<=3;i++){
+      bioMsg(FMSG,"Fingerprint DEMO, take "+i+"/3: hold your fingertip close to the camera, fill the middle of the picture. Capturing in 3 s...");
+      await new Promise(r=>setTimeout(r,3000));T.push(fpDescriptor(v));
+    }
+    stopStream();v.classList.add("hidden");
+    const ds=[chi(T[0],T[1]),chi(T[0],T[2]),chi(T[1],T[2])];
+    const bio=getBio()||{};bio.finger={t:T,thr:+(Math.max(...ds)*1.5+0.02).toFixed(4)};
+    await saveBio(bio);
+    bioMsg(FMSG,"Fingerprint demo pattern saved (numbers only, no photo). Reminder: demo only, not real security.");
+    renderBio();
+  }catch(e){stopStream();bioMsg(FMSG,"Camera problem: "+(e.message||e))}
+}
+async function gateFinger(b){
+  try{
+    const v=$("camVideo3");v.classList.remove("hidden");await openCam(v);
+    gMsg("Hold your fingertip close to the camera, filling the middle...");
+    await new Promise(r=>setTimeout(r,2500));
+    let best=9;for(let i=0;i<4;i++){const d=fpDescriptor(v);best=Math.min(best,...b.finger.t.map(t=>chi(t,d)));await new Promise(r=>setTimeout(r,300))}
+    stopStream();v.classList.add("hidden");
+    const ok=best<=b.finger.thr;
+    if(!ok){logFail();gMsg("Fingerprint demo did not match (score "+best.toFixed(3)+" > "+b.finger.thr+"). Try again or use the master password.")}
+    return ok;
+  }catch(e){stopStream();gMsg("Camera problem: "+(e.message||e));return false}
+}
+async function faceLogin(kind){
+  kind=kind||"face";
+  const ph=normPhone($("phone").value);
+  if(ph.length<10||ph.length>15) return showAlert("Enter your phone number first.");
+  const id=await phoneId(ph), b=getBio(id), blob=getVaults()[id];
+  if(!blob) return showAlert("No vault found for this phone number on this browser.");
+  if(!(b&&b[kind]&&b.wrap)) return showAlert((kind==="face"?"Face":"Fingerprint")+" unlock is not set up for this number. Sign in with the master password, then enrol it in the Face unlock tab.");
+  $("gateTitle").textContent=kind==="face"?"Face unlock":"Fingerprint unlock (DEMO)";
+  gateShow(true);_gateRes=null;FMSG="gateMsg";FVID="camVideo3";
+  let ok=false;
+  try{
+    gMsg(kind==="face"?"Look at the camera. If it keeps failing, press Cancel and use your master password.":"DEMO only, not real biometric security. Press Cancel to use your master password.");
+    for(;;){ if(!await gateWait("Start check")) break; if(kind==="face"?await gateFace(b):await gateFinger(b)){ok=true;break} if(lockedNow()) break; }
+    if(ok){
+      const wk=await wrapKey(false,id); if(!wk) throw new Error("no key");
+      const secret=await decryptText(wk,b.wrap);
+      const k=await deriveKey(secret,blob.salt,ITER);
+      if(await decryptText(k,blob.verifier)!==VERIFIER) throw new Error("bad");
+      data=JSON.parse(await decryptText(k,blob.enc));
+      if(!data.passwords) data.passwords=[]; if(!data.files) data.files=[];
+      masterKey=k; vault=blob; curId=id; _fromLegacy=false; _secret=secret;
+    }
+  }catch(e){ok=false;showAlert("Unlock failed. Use your master password.")}
+  FMSG="faceMsg";FVID="camVideo";
+  gateShow(false);
+  if(ok) enterVault();
 }
 function enterVault0(){
   $("authView").classList.add("hidden");
@@ -3175,12 +3232,12 @@ async function saveBio(bio){
   const all=allBio();all[curId]=bio;localStorage.setItem(LS_BIO,JSON.stringify(all));
 }
 function removeBio(){
-  const all=allBio();delete all[curId];localStorage.setItem(LS_BIO,JSON.stringify(all));showAlert("Face and voice data removed.","ok");renderBio();
+  const all=allBio();delete all[curId];localStorage.setItem(LS_BIO,JSON.stringify(all));showAlert("Face and fingerprint data removed.","ok");renderBio();
 }
 function renderBio(){
   const b=getBio()||{};
   if($("bioStatus")) $("bioStatus").innerHTML=
-    "Face: <b>"+(b.face?"enrolled":"not set")+"</b> &nbsp; Voice: <b>"+(b.voice?"enrolled":"not set")+"</b>";
+    "Face: <b>"+(b.face?"enrolled":"not set")+"</b> &nbsp; Fingerprint (demo): <b>"+(b.finger?"enrolled":"not set")+"</b>";
   const row=$("bioRow"); if(row) row.classList.toggle("hidden",!anyBio());
 }
 
@@ -3264,4 +3321,4 @@ document.addEventListener("keydown",e=>{if(e.key==="Enter"&&!$("authView").class
 init();
 </script>
 </body>
-</html>
+  </html>
